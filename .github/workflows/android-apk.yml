@@ -24,12 +24,16 @@ jobs:
         run: |
           mkdir source
           unzip polytoria-game-2.0.29.zip -d source
+
           PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
+
           if [ -z "$PROJECT_FILE" ]; then
             echo "Polytoria.csproj not found"
             exit 1
           fi
+
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
+          echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -37,10 +41,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install .NET
+      - name: Install .NET 9
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '9.0.x'
 
       - name: Install Android SDK
         uses: android-actions/setup-android@v4
@@ -48,6 +52,7 @@ jobs:
       - name: Install Android packages
         run: |
           yes | sdkmanager --licenses
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -66,11 +71,18 @@ jobs:
           use-dotnet: true
           include-templates: true
 
+      - name: Change project to .NET 9
+        run: |
+          sed -i 's/net10\.0/net9.0/g' "$PROJECT_FILE"
+
+          echo "Updated target framework:"
+          grep -n "TargetFramework" "$PROJECT_FILE" || true
+
       - name: Create Android export preset
         run: |
-          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
-            cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
+          cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
+
           name="Client Android APK"
           platform="Android"
           runnable=true
@@ -87,9 +99,10 @@ jobs:
           encryption_key=""
 
           [preset.0.options]
+
           custom_template/debug=""
           custom_template/release=""
-          gradle_build/use_gradle_build=false
+          gradle_build/use_gradle_build=true
           architectures/arm64-v8a=true
           architectures/armeabi-v7a=false
           architectures/x86=false
@@ -99,7 +112,6 @@ jobs:
           package/signed=true
           permissions/internet=true
           EOF
-          fi
 
       - name: Restore and build project
         run: |
@@ -111,8 +123,10 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           mkdir -p build
+
           godot --headless --export-debug \
             "Client Android APK" build/Polytoria.apk
+
           test -s build/Polytoria.apk
 
       - name: Upload APK
