@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Polytoria
+      - name: Download Polytoria project
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -26,24 +26,26 @@ jobs:
           unzip -q polytoria-game-2.0.29.zip -d source
 
           PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
-          PROJECT_GODOT=$(find source -name project.godot -print -quit)
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
 
-          test -n "$PROJECT_FILE"
-          test -n "$PROJECT_GODOT"
+          if [ ! -f "$PROJECT_FILE" ]; then
+            echo "ERROR: Polytoria.csproj not found"
+            exit 1
+          fi
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
-          echo "PROJECT_DIR=$(dirname "$PROJECT_GODOT")" >> "$GITHUB_ENV"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup .NET 9
+      - name: Setup .NET SDK 10
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -60,42 +62,66 @@ jobs:
             "ndk;28.1.13356709" \
             "cmake;3.10.2.4988404"
 
-      - name: Setup Godot 4.7
+      - name: Install .NET Android workload
+        run: |
+          dotnet workload install android
+
+      - name: Setup Godot 4.7 .NET
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.7.0
           use-dotnet: true
           include-templates: true
 
-      - name: Configure Android settings
+      - name: Configure C# 14 and .NET 9
         run: |
-          mkdir -p ~/.config/godot ~/.android
+          python3 - "$PROJECT_FILE" <<'PY'
+          import re
+          import sys
 
-          keytool -genkeypair \
-            -keystore ~/.android/debug.keystore \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -validity 10000 \
-            -keyalg RSA
+          path = sys.argv[1]
 
-          cat > ~/.config/godot/editor_settings-4.tres <<EOF
-          [gd_resource type="EditorSettings" format=3]
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
 
-          [resource]
+          content = re.sub(
+              r"net10\.0",
+              "net9.0",
+              content
+          )
 
-          export/android/android_sdk_path = "$ANDROID_HOME"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          EOF
+          def update_group(match):
+              group = match.group(0)
+              group = re.sub(
+                  r"<LangVersion>.*?</LangVersion>",
+                  "",
+                  group,
+                  flags=re.S
+              )
+              return group.replace(
+                  "</PropertyGroup>",
+                  "  <LangVersion>14.0</LangVersion>\n</PropertyGroup>"
+              )
 
-      - name: Change target framework
-        run: |
-          sed -i 's/net10\.0/net9.0/g' "$PROJECT_FILE"
-          grep -n "TargetFramework" "$PROJECT_FILE" || true
+          updated, count = re.subn(
+              r"<PropertyGroup(?:\s[^>]*)?>.*?</PropertyGroup>",
+              update_group,
+              content,
+              count=1,
+              flags=re.S
+          )
+
+          if count == 0:
+              raise SystemExit("No PropertyGroup found in csproj")
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(updated)
+
+          print("Target framework: net9.0")
+          print("C# language version: 14.0")
+          PY
+
+          cat "$PROJECT_FILE"
 
       - name: Restore C# project
         run: |
@@ -109,6 +135,8 @@ jobs:
 
       - name: Create Android export preset
         run: |
+          mkdir -p "$PROJECT_DIR"
+
           cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
 
@@ -116,11 +144,21 @@ jobs:
           platform="Android"
           runnable=true
           dedicated_server=false
+          custom_features=""
           export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
           export_path="build/Polytoria.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          encryption_key=""
 
           [preset.0.options]
 
+          custom_template/debug=""
+          custom_template/release=""
           gradle_build/use_gradle_build=true
           architectures/arm64-v8a=true
           architectures/armeabi-v7a=false
@@ -133,20 +171,27 @@ jobs:
 
       - name: Install Android Gradle template
         run: |
-          godot --headless --editor \
+          godot --headless \
             --path "$PROJECT_DIR" \
+            --editor \
             --install-android-build-template \
             --quit
 
-      - name: Export APK
+      - name: Export Android APK
         run: |
           cd "$PROJECT_DIR"
           mkdir -p build
 
-          godot --headless --export-debug \
-            "Client Android APK" build/Polytoria.apk
+          godot --headless \
+            --path "$PROJECT_DIR" \
+            --export-debug \
+            "Client Android APK" \
+            build/Polytoria.apk
 
-          test -s build/Polytoria.apk
+          if [ ! -s build/Polytoria.apk ]; then
+            echo "APK was not generated"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
