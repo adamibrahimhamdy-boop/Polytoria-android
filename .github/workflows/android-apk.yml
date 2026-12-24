@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Polytoria project
+      - name: Download Polytoria
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -26,23 +26,24 @@ jobs:
           unzip -q polytoria-game-2.0.29.zip -d source
 
           PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
-          PROJECT_DIR=$(dirname "$PROJECT_FILE")
 
-          if [ ! -f "$PROJECT_FILE" ]; then
-            echo "ERROR: Polytoria.csproj not found"
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "Polytoria.csproj not found"
             exit 1
           fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup .NET SDK 10
+      - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -56,72 +57,47 @@ jobs:
 
           sdkmanager \
             "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.1" \
+            "platforms;android-36" \
+            "build-tools;36.1.0" \
             "cmdline-tools;latest" \
-            "ndk;28.1.13356709" \
-            "cmake;3.10.2.4988404"
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
 
-      - name: Install .NET Android workload
-        run: |
-          dotnet workload install android
-
-      - name: Setup Godot 4.7 .NET
+      - name: Setup Godot 4.8
         uses: chickensoft-games/setup-godot@v2
         with:
-          version: 4.7.0
+          version: 4.8.0
           use-dotnet: true
           include-templates: true
 
-      - name: Configure C# 14 and .NET 9
+      - name: Update project to Godot 4.8 and .NET 10
         run: |
           python3 - "$PROJECT_FILE" <<'PY'
-          import re
           import sys
 
           path = sys.argv[1]
 
-          with open(path, "r", encoding="utf-8") as f:
+          with open(path, encoding="utf-8") as f:
               content = f.read()
 
-          content = re.sub(
-              r"net10\.0",
-              "net9.0",
-              content
+          content = content.replace(
+              "Godot.NET.Sdk/4.7.0",
+              "Godot.NET.Sdk/4.8.0"
           )
 
-          def update_group(match):
-              group = match.group(0)
-              group = re.sub(
-                  r"<LangVersion>.*?</LangVersion>",
-                  "",
-                  group,
-                  flags=re.S
-              )
-              return group.replace(
-                  "</PropertyGroup>",
-                  "  <LangVersion>14.0</LangVersion>\n</PropertyGroup>"
-              )
-
-          updated, count = re.subn(
-              r"<PropertyGroup(?:\s[^>]*)?>.*?</PropertyGroup>",
-              update_group,
-              content,
-              count=1,
-              flags=re.S
-          )
-
-          if count == 0:
-              raise SystemExit("No PropertyGroup found in csproj")
+          content = content.replace("net9.0", "net10.0")
 
           with open(path, "w", encoding="utf-8") as f:
-              f.write(updated)
+              f.write(content)
 
-          print("Target framework: net9.0")
-          print("C# language version: 14.0")
+          print("Updated SDK and target framework")
           PY
 
           cat "$PROJECT_FILE"
+
+      - name: Install Android workload
+        run: |
+          dotnet workload install android
 
       - name: Restore C# project
         run: |
@@ -166,32 +142,30 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
+          version/code=1
+          version/name="1.0"
           permissions/internet=true
           EOF
 
       - name: Install Android Gradle template
         run: |
           godot --headless \
-            --path "$PROJECT_DIR" \
             --editor \
+            --path "$PROJECT_DIR" \
             --install-android-build-template \
             --quit
 
-      - name: Export Android APK
+      - name: Export APK
         run: |
-          cd "$PROJECT_DIR"
-          mkdir -p build
+          mkdir -p "$PROJECT_DIR/build"
 
           godot --headless \
             --path "$PROJECT_DIR" \
             --export-debug \
             "Client Android APK" \
-            build/Polytoria.apk
+            "$PROJECT_DIR/build/Polytoria.apk"
 
-          if [ ! -s build/Polytoria.apk ]; then
-            echo "APK was not generated"
-            exit 1
-          fi
+          test -s "$PROJECT_DIR/build/Polytoria.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
