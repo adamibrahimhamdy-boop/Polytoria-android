@@ -59,9 +59,7 @@ jobs:
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.1.0" \
-            "cmdline-tools;latest" \
-            "ndk;29.0.14206865" \
-            "cmake;3.22.1"
+            "cmdline-tools;latest"
 
       - name: Setup Godot 4.8
         uses: chickensoft-games/setup-godot@v2
@@ -70,7 +68,7 @@ jobs:
           use-dotnet: true
           include-templates: true
 
-      - name: Update project to Godot 4.8 and .NET 10
+      - name: Configure project
         run: |
           python3 - "$PROJECT_FILE" <<'PY'
           import sys
@@ -85,23 +83,17 @@ jobs:
               "Godot.NET.Sdk/4.8.0"
           )
 
-          content = content.replace("net9.0", "net10.0")
-
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
 
-          print("Updated SDK and target framework")
+          print("Project configured")
           PY
 
-          cat "$PROJECT_FILE"
-
       - name: Install Android workload
-        run: |
-          dotnet workload install android
+        run: dotnet workload install android
 
       - name: Restore C# project
-        run: |
-          dotnet restore "$PROJECT_FILE"
+        run: dotnet restore "$PROJECT_FILE"
 
       - name: Build C# project
         run: |
@@ -111,8 +103,6 @@ jobs:
 
       - name: Create Android export preset
         run: |
-          mkdir -p "$PROJECT_DIR"
-
           cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
 
@@ -155,8 +145,18 @@ jobs:
             --install-android-build-template \
             --quit
 
+      - name: Prepare build directory
+        run: |
+          mkdir -p "$PROJECT_DIR/build"
+          chmod -R u+rwX "$PROJECT_DIR"
+
+          test -d "$PROJECT_DIR/build"
+          ls -ld "$PROJECT_DIR/build"
+
       - name: Export APK
         run: |
+          cd "$PROJECT_DIR"
+
           mkdir -p "$PROJECT_DIR/build"
 
           godot --headless \
@@ -165,7 +165,10 @@ jobs:
             "Client Android APK" \
             "$PROJECT_DIR/build/Polytoria.apk"
 
-          test -s "$PROJECT_DIR/build/Polytoria.apk"
+          if [ ! -s "$PROJECT_DIR/build/Polytoria.apk" ]; then
+            echo "APK export failed"
+            exit 1
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
