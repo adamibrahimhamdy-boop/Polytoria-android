@@ -24,7 +24,12 @@ jobs:
         run: |
           mkdir source
           unzip polytoria-game-2.0.29.zip -d source
-          echo "PROJECT_DIR=$(find source -name Polytoria.csproj -printf '%h\n' | head -n 1)" >> $GITHUB_ENV
+          PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "Polytoria.csproj not found"
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -33,12 +38,14 @@ jobs:
           java-version: '17'
 
       - name: Install .NET
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
       - name: Install Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       - name: Install Godot
         uses: chickensoft-games/setup-godot@v2
