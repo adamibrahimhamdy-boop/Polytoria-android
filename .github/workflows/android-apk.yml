@@ -13,22 +13,25 @@ jobs:
 
     steps:
       - name: Download project ZIP
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release download v1.0 \
             --repo adamibrahimhamdy-boop/Polytoria-android \
             --pattern "polytoria-game-2.0.29.zip"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract project
         run: |
           mkdir source
           unzip polytoria-game-2.0.29.zip -d source
+
           PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
+
           if [ -z "$PROJECT_FILE" ]; then
             echo "Polytoria.csproj not found"
             exit 1
           fi
+
           echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
 
       - name: Install Java
@@ -45,25 +48,79 @@ jobs:
       - name: Install Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: 'platform-tools'
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.1
+            cmdline-tools;latest
+            ndk;28.1.13356709
+            cmake;3.10.2.4988404
 
-      - name: Install Godot
+      - name: Install Android workload
+        run: dotnet workload install android
+
+      - name: Install Godot .NET
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.7.0
           use-dotnet: true
           include-templates: true
 
-      - name: Check project
+      - name: Create Android export preset
+        run: |
+          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
+          [preset.0]
+
+          name="Client Android APK"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/Polytoria.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          encryption_key=""
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=false
+          architectures/x86=false
+          architectures/x86_64=false
+          package/unique_name="com.polytoriagame.client"
+          package/name="Polytoria"
+          package/signed=true
+          permissions/internet=true
+          EOF
+          fi
+
+      - name: Restore and build project
         run: |
           cd "$PROJECT_DIR"
           dotnet restore
-          godot --headless --build-solutions --quit
+          godot --headless --editor --build-solutions --quit
 
-      - name: Upload build logs
-        if: always()
+      - name: Export Android APK
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p build
+          godot --headless --export-debug \
+            "Client Android APK" build/Polytoria.apk
+
+          test -s build/Polytoria.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: polytoria-build-logs
-          path: source/
-          if-no-files-found: ignore
+          name: Polytoria-Android-APK
+          path: ${{ env.PROJECT_DIR }}/build/Polytoria.apk
+          if-no-files-found: error
