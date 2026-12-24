@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download project ZIP
+      - name: Download Polytoria
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           gh release download v1.0 \
             --repo adamibrahimhamdy-boop/Polytoria-android \
@@ -23,30 +23,29 @@ jobs:
       - name: Extract project
         run: |
           mkdir source
-          unzip polytoria-game-2.0.29.zip -d source
+          unzip -q polytoria-game-2.0.29.zip -d source
 
           PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
+          PROJECT_GODOT=$(find source -name project.godot -print -quit)
 
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "Polytoria.csproj not found"
-            exit 1
-          fi
+          test -n "$PROJECT_FILE"
+          test -n "$PROJECT_GODOT"
 
-          echo "PROJECT_DIR=$(dirname "$PROJECT_FILE")" >> "$GITHUB_ENV"
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
+          echo "PROJECT_DIR=$(dirname "$PROJECT_GODOT")" >> "$GITHUB_ENV"
 
-      - name: Install Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Install .NET 9
+      - name: Setup .NET 9
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
 
-      - name: Install Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
       - name: Install Android packages
@@ -61,22 +60,52 @@ jobs:
             "ndk;28.1.13356709" \
             "cmake;3.10.2.4988404"
 
-      - name: Install Android workload
-        run: dotnet workload install android
-
-      - name: Install Godot
+      - name: Setup Godot 4.7
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.7.0
           use-dotnet: true
           include-templates: true
 
-      - name: Change project to .NET 9
+      - name: Configure Android settings
+        run: |
+          mkdir -p ~/.config/godot ~/.android
+
+          keytool -genkeypair \
+            -keystore ~/.android/debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -validity 10000 \
+            -keyalg RSA
+
+          cat > ~/.config/godot/editor_settings-4.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Change target framework
         run: |
           sed -i 's/net10\.0/net9.0/g' "$PROJECT_FILE"
-
-          echo "Updated target framework:"
           grep -n "TargetFramework" "$PROJECT_FILE" || true
+
+      - name: Restore C# project
+        run: |
+          dotnet restore "$PROJECT_FILE"
+
+      - name: Build C# project
+        run: |
+          dotnet build "$PROJECT_FILE" \
+            --configuration Debug \
+            --no-restore
 
       - name: Create Android export preset
         run: |
@@ -87,21 +116,11 @@ jobs:
           platform="Android"
           runnable=true
           dedicated_server=false
-          custom_features=""
           export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
           export_path="build/Polytoria.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          encryption_key=""
 
           [preset.0.options]
 
-          custom_template/debug=""
-          custom_template/release=""
           gradle_build/use_gradle_build=true
           architectures/arm64-v8a=true
           architectures/armeabi-v7a=false
@@ -109,15 +128,15 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
-          package/signed=true
           permissions/internet=true
           EOF
 
-      - name: Restore and build project
+      - name: Install Android Gradle template
         run: |
-          cd "$PROJECT_DIR"
-          dotnet restore
-          godot --headless --editor --build-solutions --quit
+          godot --headless --editor \
+            --path "$PROJECT_DIR" \
+            --install-android-build-template \
+            --quit
 
       - name: Export APK
         run: |
