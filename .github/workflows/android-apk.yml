@@ -28,7 +28,7 @@ jobs:
           PROJECT_FILE=$(find "$GITHUB_WORKSPACE/source" -name Polytoria.csproj -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "Project file not found"
+            echo "Polytoria.csproj not found"
             exit 1
           fi
 
@@ -38,8 +38,6 @@ jobs:
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project directory: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -64,119 +62,147 @@ jobs:
             "build-tools;36.1.0" \
             "cmdline-tools;latest"
 
-      - name: Setup Godot
+      - name: Setup Godot .NET
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.8.0
           use-dotnet: true
           include-templates: true
 
-      - name: Configure project SDK
+      - name: Configure .NET assembly
         run: |
-          python3 - "$PROJECT_FILE" <<'PY'
+          python3 - "$PROJECT_FILE" "$PROJECT_DIR/project.godot" <<'PY'
           import sys
+          import re
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
 
-          path = sys.argv[1]
+          csproj = Path(sys.argv[1])
+          project = Path(sys.argv[2])
 
-          with open(path, encoding="utf-8") as f:
-              content = f.read()
+          root = ET.parse(csproj).getroot()
 
-          content = content.replace(
-              "Godot.NET.Sdk/4.7.0",
-              "Godot.NET.Sdk/4.8.0"
+          assembly = None
+          for element in root.iter():
+              if element.tag.endswith("AssemblyName") and element.text:
+                  assembly = element.text.strip()
+                  break
+
+          if not assembly:
+              assembly = csproj.stem
+
+          content = project.read_text(encoding="utf-8")
+
+          def set_setting(content, section_name, key, value):
+              match = re.search(
+                  r'(?m)^\[' + re.escape(section_name) + r'\]\s*$',
+                  content
+              )
+
+              if match:
+                  start = match.end()
+                  next_section = re.search(r'(?m)^\[', content[start:])
+                  end = start + next_section.start() if next_section else len(content)
+
+                  section = content[start:end]
+                  pattern = r'(?m)^' + re.escape(key) + r'=.*$'
+
+                  if re.search(pattern, section):
+                      section = re.sub(
+                          pattern,
+                          key + '=' + value,
+                          section
+                      )
+                  else:
+                      section += '\n' + key + '=' + value + '\n'
+
+                  return content[:start] + section + content[end:]
+
+              return content.rstrip() + '\n\n[' + section_name + ']\n' + key + '=' + value + '\n'
+
+          content = set_setting(
+              content,
+              "dotnet",
+              "project/assembly_name",
+              '"' + assembly + '"'
           )
 
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(content)
+          content = set_setting(
+              content,
+              "application",
+              "config/icon",
+              '"res://icon.png"'
+          )
+
+          project.write_text(content, encoding="utf-8")
+
+          print("Detected assembly:", assembly)
+
+          with open("/tmp/assembly-name", "w") as f:
+              f.write(assembly)
           PY
 
-      - name: Download random game icon
+          echo "ASSEMBLY_NAME=$(cat /tmp/assembly-name)" >> "$GITHUB_ENV"
+
+      - name: Download random icon
         run: |
           sudo apt-get update
           sudo apt-get install -y librsvg2-bin
 
-          ICONS=(
-            "gamepad-variant"
-            "joystick"
-            "controller-classic"
-            "gamepad"
-          )
+          SEED="Polytoria-$RANDOM-$RANDOM"
 
-          ICON=$(printf '%s\n' "${ICONS[@]}" | shuf -n 1)
+          if ! curl -fL --retry 3 \
+            "https://api.dicebear.com/9.x/shapes/svg?seed=$SEED" \
+            -o "$PROJECT_DIR/icon.svg"; then
 
-          echo "Selected icon: $ICON"
-
-          SUCCESS=false
-
-          for TRY_ICON in "$ICON" "gamepad" "joystick" "gamepad-variant"; do
-            if curl -fL --retry 2 \
-              "https://api.iconify.design/mdi/${TRY_ICON}.svg?color=%23ffffff" \
-              -o "$PROJECT_DIR/icon.svg"; then
-              SUCCESS=true
-              break
-            fi
-          done
-
-          if [ "$SUCCESS" != "true" ]; then
-            echo "All icon downloads failed"
-            exit 1
+            cat > "$PROJECT_DIR/icon.svg" <<'SVG'
+          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+            <rect width="512" height="512" rx="100" fill="#252b55"/>
+            <circle cx="256" cy="256" r="150" fill="#6574e8"/>
+            <path d="M150 220h212a55 55 0 0 1 53 70l-22 70a38 38 0 0 1-61 18l-49-40h-54l-49 40a38 38 0 0 1-61-18l-22-70a55 55 0 0 1 53-70z" fill="white"/>
+            <path d="M185 260v55m-27-27h54" stroke="#252b55" stroke-width="18" stroke-linecap="round"/>
+            <circle cx="322" cy="270" r="13" fill="#252b55"/>
+            <circle cx="350" cy="300" r="13" fill="#252b55"/>
+          </svg>
+          SVG
           fi
 
           rsvg-convert \
-            -w 512 \
-            -h 512 \
+            -w 512 -h 512 \
             "$PROJECT_DIR/icon.svg" \
             -o "$PROJECT_DIR/icon.png"
 
           test -s "$PROJECT_DIR/icon.png"
 
-      - name: Configure application icon
-        run: |
-          python3 - "$PROJECT_DIR/project.godot" <<'PY'
-          import sys
-          import re
-
-          path = sys.argv[1]
-
-          with open(path, encoding="utf-8") as f:
-              content = f.read()
-
-          if re.search(r'(?m)^\[application\]\s*$', content):
-              match = re.search(r'(?m)^\[application\]\s*$', content)
-              start = match.end()
-              next_section = re.search(r'(?m)^\[', content[start:])
-              end = start + next_section.start() if next_section else len(content)
-
-              section = content[start:end]
-
-              if re.search(r'(?m)^config/icon=', section):
-                  section = re.sub(
-                      r'(?m)^config/icon=.*$',
-                      'config/icon="res://icon.png"',
-                      section
-                  )
-              else:
-                  section += '\nconfig/icon="res://icon.png"\n'
-
-              content = content[:start] + section + content[end:]
-          else:
-              content += '\n\n[application]\nconfig/icon="res://icon.png"\n'
-
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(content)
-          PY
-
       - name: Install Android workload
-        run: dotnet workload install android
+        run: |
+          dotnet workload install android
 
       - name: Restore C#
-        run: dotnet restore "$PROJECT_FILE"
+        run: |
+          dotnet restore "$PROJECT_FILE"
 
       - name: Build C#
         run: |
           dotnet build "$PROJECT_FILE" \
             --configuration Debug \
             --no-restore
+
+          echo "Checking compiled assembly..."
+
+          find "$PROJECT_DIR" \
+            -type f \
+            -name "$ASSEMBLY_NAME.dll" \
+            -not -path "*/.godot/*" \
+            -print
+
+      - name: Build Godot C# solution
+        run: |
+          godot --headless \
+            --editor \
+            --path "$PROJECT_DIR" \
+            --build-solutions \
+            --quit
 
       - name: Create Android export preset
         run: |
@@ -201,8 +227,8 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
-          version/code=2
-          version/name="1.1"
+          version/code=3
+          version/name="1.2"
           permissions/internet=true
           EOF
 
@@ -218,6 +244,7 @@ jobs:
         run: |
           mkdir -p "$PROJECT_DIR/build"
           test -f "$PROJECT_DIR/project.godot"
+          test -f "$PROJECT_DIR/icon.png"
 
       - name: Export APK
         run: |
@@ -228,6 +255,18 @@ jobs:
             "$PROJECT_DIR/build/Polytoria.apk"
 
           test -s "$PROJECT_DIR/build/Polytoria.apk"
+
+      - name: Inspect APK assemblies
+        run: |
+          APK="$PROJECT_DIR/build/Polytoria.apk"
+
+          echo "Searching APK for .NET assemblies..."
+
+          unzip -Z1 "$APK" | grep -Ei '\.dll$|assemblies|\.pck$' \
+            | head -100 || true
+
+          echo "APK size:"
+          du -h "$APK"
 
       - name: Verify APK
         run: |
