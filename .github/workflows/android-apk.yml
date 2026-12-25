@@ -11,8 +11,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+
     steps:
-      - name: Download project
+      - name: Download original project
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -20,7 +24,7 @@ jobs:
             --repo adamibrahimhamdy-boop/Polytoria-android \
             --pattern "polytoria-game-2.0.29.zip"
 
-      - name: Extract and detect project
+      - name: Extract project
         run: |
           mkdir -p source
           unzip -q polytoria-game-2.0.29.zip -d source
@@ -35,10 +39,7 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
-            echo "ERROR: project.godot missing"
-            exit 1
-          fi
+          test -f "$PROJECT_DIR/project.godot"
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
@@ -59,7 +60,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android packages
+      - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses
 
@@ -76,27 +77,16 @@ jobs:
           use-dotnet: true
           include-templates: true
 
-      - name: Configure C# project and solution
+      - name: Configure project and solution
         run: |
-          python3 - "$PROJECT_FILE" "$PROJECT_DIR/project.godot" <<'PY'
+          python3 - "$PROJECT_DIR" "$PROJECT_FILE" <<'PY'
           import sys
           import re
-          import xml.etree.ElementTree as ET
           from pathlib import Path
 
-          csproj = Path(sys.argv[1])
-          project = Path(sys.argv[2])
-
-          root = ET.parse(csproj).getroot()
-
-          assembly = None
-          for element in root.iter():
-              if element.tag.endswith("AssemblyName") and element.text:
-                  assembly = element.text.strip()
-                  break
-
-          if not assembly:
-              assembly = csproj.stem
+          project_dir = Path(sys.argv[1])
+          csproj = Path(sys.argv[2])
+          project_file = project_dir / "project.godot"
 
           content = csproj.read_text(encoding="utf-8-sig")
 
@@ -108,98 +98,71 @@ jobs:
 
           csproj.write_text(content, encoding="utf-8")
 
-          content = project.read_text(encoding="utf-8")
+          settings = project_file.read_text(encoding="utf-8")
 
-          def set_setting(content, section, key, value):
-              match = re.search(
-                  r'(?m)^\[' + re.escape(section) + r'\]\s*$',
-                  content
-              )
+          if "[dotnet]" not in settings:
+              settings += "\n[dotnet]\n"
 
-              if match:
-                  start = match.end()
-                  next_section = re.search(r'(?m)^\[', content[start:])
-                  end = start + next_section.start() if next_section else len(content)
+          def set_setting(text, key, value):
+              pattern = r'(?m)^' + re.escape(key) + r'=.*$'
 
-                  block = content[start:end]
-                  pattern = r'(?m)^' + re.escape(key) + r'=.*$'
+              if re.search(pattern, text):
+                  return re.sub(pattern, key + "=" + value, text)
 
-                  if re.search(pattern, block):
-                      block = re.sub(pattern, key + '=' + value, block)
-                  else:
-                      block += '\n' + key + '=' + value + '\n'
+              section = re.search(r'(?m)^\[dotnet\]\s*$', text)
 
-                  return content[:start] + block + content[end:]
+              if section:
+                  start = section.end()
+                  next_section = re.search(r'(?m)^\[', text[start:])
+                  end = start + next_section.start() if next_section else len(text)
 
-              return content.rstrip() + '\n\n[' + section + ']\n' + key + '=' + value + '\n'
+                  return text[:end] + key + "=" + value + "\n" + text[end:]
 
-          content = set_setting(
-              content,
-              "dotnet",
+              return text + "\n[dotnet]\n" + key + "=" + value + "\n"
+
+          settings = set_setting(
+              settings,
               "project/assembly_name",
-              '"' + assembly + '"'
+              '"Polytoria"'
           )
 
-          content = set_setting(
-              content,
-              "application",
-              "config/icon",
-              '"res://icon.png"'
+          settings = set_setting(
+              settings,
+              "project/solution_directory",
+              '"res://"'
           )
 
-          project.write_text(content, encoding="utf-8")
+          project_file.write_text(settings, encoding="utf-8")
 
-          Path("/tmp/assembly-name").write_text(assembly)
-          print("Assembly name:", assembly)
+          print("Godot assembly name: Polytoria")
+          print("Godot solution directory: project root")
           PY
-
-          echo "ASSEMBLY_NAME=$(cat /tmp/assembly-name)" >> "$GITHUB_ENV"
-
-          echo "Checking C# solution..."
 
           cd "$PROJECT_DIR"
 
-          if [ ! -f "$ASSEMBLY_NAME.sln" ]; then
-            dotnet new sln \
-              --name "$ASSEMBLY_NAME" \
-              --format sln \
-              --force
+          dotnet new sln \
+            --name Polytoria \
+            --format sln \
+            --output "$PROJECT_DIR" \
+            --force
+
+          SOLUTION="$PROJECT_DIR/Polytoria.sln"
+
+          if [ ! -f "$SOLUTION" ]; then
+            echo "ERROR: Polytoria.sln missing"
+            find "$PROJECT_DIR" -maxdepth 2 -name "*.sln*" -print
+            exit 1
           fi
 
-          dotnet sln "$ASSEMBLY_NAME.sln" add "$PROJECT_FILE" || true
+          dotnet sln "$SOLUTION" add "$PROJECT_FILE"
 
-          test -f "$ASSEMBLY_NAME.sln"
-
-          echo "Solution ready:"
-          ls -l "$ASSEMBLY_NAME.sln"
-
-      - name: Download game icon
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y librsvg2-bin
-
-          if ! curl -fL --retry 3 \
-            "https://api.dicebear.com/9.x/shapes/svg?seed=PolytoriaAndroid" \
-            -o "$PROJECT_DIR/icon.svg"; then
-
-            cat > "$PROJECT_DIR/icon.svg" <<'SVG'
-          <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
-            <rect width="512" height="512" rx="90" fill="#252b55"/>
-            <circle cx="256" cy="256" r="150" fill="#6574e8"/>
-            <path d="M150 220h212a55 55 0 0 1 53 70l-22 70a38 38 0 0 1-61 18l-49-40h-54l-49 40a38 38 0 0 1-61-18l-22-70a55 55 0 0 1 53-70z" fill="white"/>
-          </svg>
-          SVG
-          fi
-
-          rsvg-convert -w 512 -h 512 \
-            "$PROJECT_DIR/icon.svg" \
-            -o "$PROJECT_DIR/icon.png"
-
-          test -s "$PROJECT_DIR/icon.png"
+          echo "Solution verified:"
+          ls -l "$SOLUTION"
 
       - name: Install Android .NET workload
         run: |
           dotnet workload install android
+          dotnet workload restore "$PROJECT_FILE"
 
       - name: Restore C# dependencies
         run: |
@@ -211,7 +174,7 @@ jobs:
             --configuration Debug \
             --no-restore
 
-      - name: Build Godot C# solution
+      - name: Build Godot solution
         run: |
           godot --headless \
             --editor \
@@ -219,21 +182,44 @@ jobs:
             --build-solutions \
             --quit
 
-      - name: Inspect missing scripts
+      - name: Publish .NET for Android ARM64
         run: |
-          echo "Checking referenced settings scripts..."
+          set -e
 
-          for file in \
-            "scripts/client/ui/menu/components/settings/fields/CheckField.cs" \
-            "scripts/client/ui/menu/components/settings/fields/SliderField.cs" \
-            "scripts/creator/properties/subviews/AudioAssetSubview.cs"
-          do
-            if [ -f "$PROJECT_DIR/$file" ]; then
-              echo "FOUND: $file"
-            else
-              echo "MISSING: $file"
-            fi
-          done
+          PUBLISH_DIR="$PROJECT_DIR/.godot/mono/publish/arm64"
+
+          mkdir -p "$PUBLISH_DIR"
+
+          echo "Publishing Polytoria for android-arm64..."
+
+          dotnet publish "$PROJECT_FILE" \
+            --configuration ExportDebug \
+            --runtime android-arm64 \
+            --self-contained true \
+            -p:GodotTargetPlatform=android \
+            --output "$PUBLISH_DIR"
+
+          echo "Published files:"
+          find "$PUBLISH_DIR" -maxdepth 2 -type f -print
+
+          if [ ! -s "$PUBLISH_DIR/Polytoria.dll" ]; then
+            echo "ERROR: Polytoria.dll was not generated"
+            exit 1
+          fi
+
+          echo "ARM64 .NET assembly successfully generated"
+
+      - name: Check Android publish files
+        run: |
+          PUBLISH_DIR="$PROJECT_DIR/.godot/mono/publish/arm64"
+
+          echo "Checking assemblies..."
+
+          find "$PUBLISH_DIR" -type f \
+            \( -name "*.dll" -o -name "*.so" -o -name "*.json" \) \
+            -print
+
+          test -s "$PUBLISH_DIR/Polytoria.dll"
 
       - name: Create Android export preset
         run: |
@@ -257,12 +243,12 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
-          version/code=4
-          version/name="1.3"
+          version/code=7
+          version/name="1.6"
           permissions/internet=true
           EOF
 
-      - name: Install Android export template
+      - name: Install Android export templates
         run: |
           godot --headless \
             --editor \
@@ -270,17 +256,11 @@ jobs:
             --install-android-build-template \
             --quit
 
-      - name: Prepare export
-        run: |
-          mkdir -p "$PROJECT_DIR/build"
-
-          test -f "$PROJECT_DIR/project.godot"
-          test -f "$PROJECT_DIR/$ASSEMBLY_NAME.sln"
-          test -f "$PROJECT_DIR/icon.png"
-
-      - name: Export Android APK with .NET
+      - name: Export Android APK
         run: |
           set -o pipefail
+
+          mkdir -p "$PROJECT_DIR/build"
 
           godot --headless \
             --verbose \
@@ -292,44 +272,29 @@ jobs:
 
           test -s "$PROJECT_DIR/build/Polytoria.apk"
 
-      - name: Inspect .NET publish output
-        if: always()
+      - name: Verify .NET publish and APK
         run: |
-          echo "Searching .NET publish directories..."
-
-          find "$PROJECT_DIR/.godot" \
-            -type f \
-            \( -name "*.dll" -o -name "*.so" -o -name ".dotnet-publish-manifest" \) \
-            -print 2>/dev/null | head -150 || true
-
-          echo "Searching export log..."
-          grep -Ei "dotnet publish|android-arm64|assemblies|error|failed" \
-            "$GITHUB_WORKSPACE/export-log.txt" | tail -100 || true
-
-      - name: Inspect APK
-        if: success()
-        run: |
+          PUBLISH_DIR="$PROJECT_DIR/.godot/mono/publish/arm64"
           APK="$PROJECT_DIR/build/Polytoria.apk"
 
+          echo "Checking ARM64 assembly..."
+          test -s "$PUBLISH_DIR/Polytoria.dll"
+
+          echo "Checking APK..."
+          test -s "$APK"
+
           echo "APK contents:"
-          unzip -Z1 "$APK" | grep -Ei '\.dll$|\.pck$|\.so$|assemblies' \
+          unzip -Z1 "$APK" | grep -Ei '\.pck$|\.so$|\.dll$|assemblies' \
             | head -150 || true
 
           echo "APK size:"
           du -h "$APK"
 
-      - name: Verify APK
-        if: success()
-        run: |
-          APK="$PROJECT_DIR/build/Polytoria.apk"
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" \
+            verify --verbose "$APK"
 
-          APKSIGNER="$ANDROID_HOME/build-tools/36.1.0/apksigner"
-          ZIPALIGN="$ANDROID_HOME/build-tools/36.1.0/zipalign"
-
-          "$APKSIGNER" verify --verbose "$APK"
-          "$ZIPALIGN" -c -v 4 "$APK"
-
-          echo "APK verification successful"
+          "$ANDROID_HOME/build-tools/36.1.0/zipalign" \
+            -c -v 4 "$APK"
 
       - name: Upload APK
         if: success()
@@ -339,12 +304,12 @@ jobs:
           path: ${{ env.PROJECT_DIR }}/build/Polytoria.apk
           if-no-files-found: error
 
-      - name: Upload diagnostic logs
+      - name: Upload diagnostic files
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Polytoria-Build-Diagnostics
           path: |
             export-log.txt
-            ${{ env.PROJECT_DIR }}/.godot/mono/
+            ${{ env.PROJECT_DIR }}/.godot/mono/publish/arm64/
           if-no-files-found: ignore
