@@ -34,7 +34,10 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-          test -f "$PROJECT_DIR/project.godot"
+          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
+            echo "project.godot not found"
+            exit 1
+          fi
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
@@ -75,6 +78,7 @@ jobs:
           import sys
 
           path = sys.argv[1]
+
           with open(path, encoding="utf-8") as f:
               content = f.read()
 
@@ -89,24 +93,42 @@ jobs:
 
       - name: Download random game icon
         run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin
+
           ICONS=(
-            "gamepad-variant"
-            "controller-classic"
-            "joystick"
-            "gamepad"
-            "controller"
+            "mdi:gamepad-variant"
+            "mdi:joystick"
+            "mdi:controller-classic"
+            "mdi:gamepad"
           )
 
-          ICON=${ICONS[$((RANDOM % ${#ICONS[@]}))]}
+          ICON=$(printf '%s\n' "${ICONS[@]}" | shuf -n 1)
 
-          curl -fL --retry 3 \
-            "https://api.iconify.design/mdi:${ICON}.png?color=%23ffffff&width=512&height=512" \
+          echo "Selected icon: $ICON"
+
+          if ! curl -fL --retry 2 \
+            "https://api.iconify.design/${ICON}.svg?color=%23ffffff" \
+            -o "$PROJECT_DIR/icon.svg"; then
+
+            echo "Random icon failed, using fallback icon"
+
+            curl -fL --retry 3 \
+              "https://api.iconify.design/mdi:gamepad.svg?color=%23ffffff" \
+              -o "$PROJECT_DIR/icon.svg"
+          fi
+
+          test -s "$PROJECT_DIR/icon.svg"
+
+          rsvg-convert \
+            -w 512 \
+            -h 512 \
+            "$PROJECT_DIR/icon.svg" \
             -o "$PROJECT_DIR/icon.png"
 
           test -s "$PROJECT_DIR/icon.png"
-          file "$PROJECT_DIR/icon.png"
 
-      - name: Set application icon
+      - name: Configure application icon
         run: |
           python3 - "$PROJECT_DIR/project.godot" <<'PY'
           import sys
@@ -118,11 +140,13 @@ jobs:
               content = f.read()
 
           if re.search(r'(?m)^\[application\]\s*$', content):
-              start = re.search(r'(?m)^\[application\]\s*$', content).end()
+              match = re.search(r'(?m)^\[application\]\s*$', content)
+              start = match.end()
               next_section = re.search(r'(?m)^\[', content[start:])
               end = start + next_section.start() if next_section else len(content)
 
               section = content[start:end]
+
               if re.search(r'(?m)^config/icon=', section):
                   section = re.sub(
                       r'(?m)^config/icon=.*$',
@@ -175,6 +199,7 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
+          package/icon="res://icon.png"
           version/code=2
           version/name="1.1"
           permissions/internet=true
