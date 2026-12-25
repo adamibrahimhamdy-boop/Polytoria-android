@@ -34,15 +34,10 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
-            echo "project.godot not found"
-            exit 1
-          fi
+          test -f "$PROJECT_DIR/project.godot"
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Project: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -74,13 +69,12 @@ jobs:
           use-dotnet: true
           include-templates: true
 
-      - name: Configure project
+      - name: Configure project SDK
         run: |
           python3 - "$PROJECT_FILE" <<'PY'
           import sys
 
           path = sys.argv[1]
-
           with open(path, encoding="utf-8") as f:
               content = f.read()
 
@@ -88,6 +82,59 @@ jobs:
               "Godot.NET.Sdk/4.7.0",
               "Godot.NET.Sdk/4.8.0"
           )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+          PY
+
+      - name: Download random game icon
+        run: |
+          ICONS=(
+            "gamepad-variant"
+            "controller-classic"
+            "joystick"
+            "gamepad"
+            "controller"
+          )
+
+          ICON=${ICONS[$((RANDOM % ${#ICONS[@]}))]}
+
+          curl -fL --retry 3 \
+            "https://api.iconify.design/mdi:${ICON}.png?color=%23ffffff&width=512&height=512" \
+            -o "$PROJECT_DIR/icon.png"
+
+          test -s "$PROJECT_DIR/icon.png"
+          file "$PROJECT_DIR/icon.png"
+
+      - name: Set application icon
+        run: |
+          python3 - "$PROJECT_DIR/project.godot" <<'PY'
+          import sys
+          import re
+
+          path = sys.argv[1]
+
+          with open(path, encoding="utf-8") as f:
+              content = f.read()
+
+          if re.search(r'(?m)^\[application\]\s*$', content):
+              start = re.search(r'(?m)^\[application\]\s*$', content).end()
+              next_section = re.search(r'(?m)^\[', content[start:])
+              end = start + next_section.start() if next_section else len(content)
+
+              section = content[start:end]
+              if re.search(r'(?m)^config/icon=', section):
+                  section = re.sub(
+                      r'(?m)^config/icon=.*$',
+                      'config/icon="res://icon.png"',
+                      section
+                  )
+              else:
+                  section += '\nconfig/icon="res://icon.png"\n'
+
+              content = content[:start] + section + content[end:]
+          else:
+              content += '\n\n[application]\nconfig/icon="res://icon.png"\n'
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
@@ -105,7 +152,7 @@ jobs:
             --configuration Debug \
             --no-restore
 
-      - name: Create export preset
+      - name: Create Android export preset
         run: |
           cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
@@ -128,8 +175,8 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
-          version/code=1
-          version/name="1.0"
+          version/code=2
+          version/name="1.1"
           permissions/internet=true
           EOF
 
@@ -141,11 +188,10 @@ jobs:
             --install-android-build-template \
             --quit
 
-      - name: Prepare APK directory
+      - name: Prepare output
         run: |
           mkdir -p "$PROJECT_DIR/build"
           test -f "$PROJECT_DIR/project.godot"
-          test -d "$PROJECT_DIR/build"
 
       - name: Export APK
         run: |
@@ -156,6 +202,19 @@ jobs:
             "$PROJECT_DIR/build/Polytoria.apk"
 
           test -s "$PROJECT_DIR/build/Polytoria.apk"
+
+      - name: Verify APK
+        run: |
+          APK="$PROJECT_DIR/build/Polytoria.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.1.0/apksigner"
+          ZIPALIGN="$ANDROID_HOME/build-tools/36.1.0/zipalign"
+          AAPT="$ANDROID_HOME/build-tools/36.1.0/aapt"
+
+          "$APKSIGNER" verify --verbose "$APK"
+          "$ZIPALIGN" -c -v 4 "$APK"
+          "$AAPT" dump badging "$APK"
+
+          echo "APK verification successful"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
