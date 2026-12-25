@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download Polytoria
+      - name: Download project
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -25,17 +25,24 @@ jobs:
           mkdir source
           unzip -q polytoria-game-2.0.29.zip -d source
 
-          PROJECT_FILE=$(find source -name Polytoria.csproj -print -quit)
+          PROJECT_FILE=$(find "$GITHUB_WORKSPACE/source" -name Polytoria.csproj -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "Polytoria.csproj not found"
+            echo "Project file not found"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
+
+          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
+            echo "project.godot not found"
+            exit 1
+          fi
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -43,7 +50,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup .NET 10
+      - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -54,14 +61,13 @@ jobs:
       - name: Install Android packages
         run: |
           yes | sdkmanager --licenses
-
           sdkmanager \
             "platform-tools" \
             "platforms;android-36" \
             "build-tools;36.1.0" \
             "cmdline-tools;latest"
 
-      - name: Setup Godot 4.8
+      - name: Setup Godot
         uses: chickensoft-games/setup-godot@v2
         with:
           version: 4.8.0
@@ -85,23 +91,21 @@ jobs:
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
-
-          print("Project configured")
           PY
 
       - name: Install Android workload
         run: dotnet workload install android
 
-      - name: Restore C# project
+      - name: Restore C#
         run: dotnet restore "$PROJECT_FILE"
 
-      - name: Build C# project
+      - name: Build C#
         run: |
           dotnet build "$PROJECT_FILE" \
             --configuration Debug \
             --no-restore
 
-      - name: Create Android export preset
+      - name: Create export preset
         run: |
           cat > "$PROJECT_DIR/export_presets.cfg" <<'EOF'
           [preset.0]
@@ -110,16 +114,8 @@ jobs:
           platform="Android"
           runnable=true
           dedicated_server=false
-          custom_features=""
           export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
           export_path="build/Polytoria.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          encryption_key=""
 
           [preset.0.options]
 
@@ -137,7 +133,7 @@ jobs:
           permissions/internet=true
           EOF
 
-      - name: Install Android Gradle template
+      - name: Install Android template
         run: |
           godot --headless \
             --editor \
@@ -145,30 +141,21 @@ jobs:
             --install-android-build-template \
             --quit
 
-      - name: Prepare build directory
+      - name: Prepare APK directory
         run: |
           mkdir -p "$PROJECT_DIR/build"
-          chmod -R u+rwX "$PROJECT_DIR"
-
+          test -f "$PROJECT_DIR/project.godot"
           test -d "$PROJECT_DIR/build"
-          ls -ld "$PROJECT_DIR/build"
 
       - name: Export APK
         run: |
-          cd "$PROJECT_DIR"
-
-          mkdir -p "$PROJECT_DIR/build"
-
           godot --headless \
             --path "$PROJECT_DIR" \
             --export-debug \
             "Client Android APK" \
             "$PROJECT_DIR/build/Polytoria.apk"
 
-          if [ ! -s "$PROJECT_DIR/build/Polytoria.apk" ]; then
-            echo "APK export failed"
-            exit 1
-          fi
+          test -s "$PROJECT_DIR/build/Polytoria.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
