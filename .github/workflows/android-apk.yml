@@ -34,13 +34,12 @@ jobs:
 
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-          if [ ! -f "$PROJECT_DIR/project.godot" ]; then
-            echo "project.godot not found"
-            exit 1
-          fi
+          test -f "$PROJECT_DIR/project.godot"
 
           echo "PROJECT_FILE=$PROJECT_FILE" >> "$GITHUB_ENV"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project directory: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -97,28 +96,31 @@ jobs:
           sudo apt-get install -y librsvg2-bin
 
           ICONS=(
-            "mdi:gamepad-variant"
-            "mdi:joystick"
-            "mdi:controller-classic"
-            "mdi:gamepad"
+            "gamepad-variant"
+            "joystick"
+            "controller-classic"
+            "gamepad"
           )
 
           ICON=$(printf '%s\n' "${ICONS[@]}" | shuf -n 1)
 
           echo "Selected icon: $ICON"
 
-          if ! curl -fL --retry 2 \
-            "https://api.iconify.design/${ICON}.svg?color=%23ffffff" \
-            -o "$PROJECT_DIR/icon.svg"; then
+          SUCCESS=false
 
-            echo "Random icon failed, using fallback icon"
+          for TRY_ICON in "$ICON" "gamepad" "joystick" "gamepad-variant"; do
+            if curl -fL --retry 2 \
+              "https://api.iconify.design/mdi/${TRY_ICON}.svg?color=%23ffffff" \
+              -o "$PROJECT_DIR/icon.svg"; then
+              SUCCESS=true
+              break
+            fi
+          done
 
-            curl -fL --retry 3 \
-              "https://api.iconify.design/mdi:gamepad.svg?color=%23ffffff" \
-              -o "$PROJECT_DIR/icon.svg"
+          if [ "$SUCCESS" != "true" ]; then
+            echo "All icon downloads failed"
+            exit 1
           fi
-
-          test -s "$PROJECT_DIR/icon.svg"
 
           rsvg-convert \
             -w 512 \
@@ -199,7 +201,6 @@ jobs:
           architectures/x86_64=false
           package/unique_name="com.polytoriagame.client"
           package/name="Polytoria"
-          package/icon="res://icon.png"
           version/code=2
           version/name="1.1"
           permissions/internet=true
@@ -231,6 +232,7 @@ jobs:
       - name: Verify APK
         run: |
           APK="$PROJECT_DIR/build/Polytoria.apk"
+
           APKSIGNER="$ANDROID_HOME/build-tools/36.1.0/apksigner"
           ZIPALIGN="$ANDROID_HOME/build-tools/36.1.0/zipalign"
           AAPT="$ANDROID_HOME/build-tools/36.1.0/aapt"
